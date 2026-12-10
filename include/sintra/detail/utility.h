@@ -147,7 +147,6 @@ size_t get_cache_line_size()
 struct C_string_vector
 {
     explicit C_string_vector(std::vector<std::string> strings)
-
     :
         m_storage(std::move(strings))
     {
@@ -163,7 +162,7 @@ struct C_string_vector
     C_string_vector(C_string_vector&&) = delete;
     C_string_vector& operator=(C_string_vector&&) = delete;
 
-    const char* const* v()    const { return m_v.data();        }
+    const char* const* v()    const { return m_v.data();       }
     size_t             size() const { return m_storage.size(); }
 
 private:
@@ -183,7 +182,7 @@ struct Spawn_detached_options
     bool                       inherit_standard_handles = true;
     std::vector<HANDLE>        inherit_handles;
     HANDLE*                    child_process_handle_out = nullptr;
-    HANDLE                     native_family_job = nullptr;
+    HANDLE                     native_family_job        = nullptr;
 #else
     // Borrowed descriptors whose CLOEXEC flag is cleared only in the child.
     // Keep them open and unchanged until spawn returns. Other descriptors retain
@@ -1284,7 +1283,8 @@ Spawn_detached_result spawn_detached_posix(const Spawn_detached_options& options
                 Spawn_detached_result::State::created_reaped,
                 static_cast<int>(child_pid),
                 0,
-                false};
+                false
+            };
         }
         report_failure(spawn_detached_debug_info_t::Stage::PARENT_WAITPID, errno, exec_errno);
         return {};
@@ -1295,9 +1295,8 @@ Spawn_detached_result spawn_detached_posix(const Spawn_detached_options& options
         Spawn_detached_result::State::created_live,
         static_cast<int>(child_pid),
         0,
-        false};
-
-
+        false
+    };
 }
 #endif
 
@@ -1348,9 +1347,6 @@ bool spawn_detached(const Spawn_detached_options& options)
 #endif
     return result.created();
 }
-
-
-
 
 
 
