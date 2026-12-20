@@ -306,11 +306,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # Skipped tests post a status only on a pull request, where a merge may wait for it; it
-      # says skipped. On a push a green status would read as a pass, so none is posted.
+      # Fork PRs have a read-only GITHUB_TOKEN, so their job check reports the result.
+      # Report path-based skips only on same-repository PRs. On a push, green implies a pass.
       - name: Publish test status
         if: >-
           !cancelled() &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository) &&
           (failure() || steps.stress.outcome != 'skipped' || github.event_name == 'pull_request')
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
