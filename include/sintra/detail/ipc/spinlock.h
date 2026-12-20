@@ -324,15 +324,8 @@ struct alignas(16) spinlock
         locker(spinlock& sl,
             const detail::spinlock_source_location& where = detail::spinlock_source_location::current())
         :
-            m_sl(sl), m_pid(uint32_t(get_current_pid()))
-        {
-#if SINTRA_SPINLOCK_SOURCE_LOCATION
-            m_sl.lock(detail::spinlock_site{where.file_name(), uint32_t(where.line())});
-#else
-            (void)where;
-            m_sl.lock();
-#endif
-        }
+            m_sl(sl), m_pid(detail::process_instance_pid(sl.acquire(site_of(where))))
+        {}
         ~locker() noexcept
         {
             if (m_pid == uint32_t(get_current_pid())) {
@@ -345,13 +338,29 @@ struct alignas(16) spinlock
         locker& operator=(locker&&) = delete;
         spinlock& m_sl;
         uint32_t m_pid;
+
+    private:
+        static detail::spinlock_site site_of(const detail::spinlock_source_location& where)
+        {
+#if SINTRA_SPINLOCK_SOURCE_LOCATION
+            return detail::spinlock_site{where.file_name(), uint32_t(where.line())};
+#else
+            (void)where;
+            return detail::spinlock_site{};
+#endif
+        }
     };
 
     void lock() { lock(detail::spinlock_site{}); }
 
+    void lock(const detail::spinlock_site& site) { (void)acquire(site); }
+
+private:
     // Spins briefly, then sleeps between attempts. The live-stall witness
-    // counts the waiter's effort: thread CPU plus each sleep, capped.
-    void lock(const detail::spinlock_site& site)
+    // counts the waiter's effort: thread CPU plus each sleep, capped. Returns
+    // the instance that now owns the lock, so a locker need not look up its
+    // PID again: getpid() is a system call.
+    uint64_t acquire(const detail::spinlock_site& site)
     {
         const uint64_t self = detail::current_process_instance();
         const auto wait_start = std::chrono::steady_clock::now();
@@ -373,7 +382,7 @@ struct alignas(16) spinlock
                     SINTRA_SPINLOCK_HOOK(before_odd_mark);
                     m_words.generation.fetch_add(1, std::memory_order_acq_rel);
                     SINTRA_SPINLOCK_HOOK(after_odd_mark);
-                    return;
+                    return self;
                 }
             }
 
@@ -399,7 +408,7 @@ struct alignas(16) spinlock
             SINTRA_SPINLOCK_HOOK(poll);
 
             if (try_take_over_exited_owner(self, site)) {
-                return;
+                return self;
             }
             if (!witness.active) {
                 start_witness(witness, backoff_ns);
@@ -450,6 +459,7 @@ struct alignas(16) spinlock
         }
     }
 
+public:
     void unlock() noexcept
     {
         SINTRA_SPINLOCK_HOOK(before_even_mark);
