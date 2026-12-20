@@ -115,6 +115,7 @@ foreach(FULL_TEST_PATH IN LISTS TEST_FILES)
     if(TEST_NAME STREQUAL "lifecycle_header_only_test" OR
        TEST_NAME STREQUAL "fixed_rpc_registration_header_only_test" OR
        TEST_NAME STREQUAL "receive_owned_header_only_test" OR
+       TEST_NAME STREQUAL "spinlock_guard_test" OR
        TEST_NAME STREQUAL "spinlocked_caller_site_test" OR
        TEST_NAME STREQUAL "spinlocked_caller_site_no_source_location_test" OR
        TEST_NAME STREQUAL "lifeline_ownership_test" OR
@@ -122,6 +123,28 @@ foreach(FULL_TEST_PATH IN LISTS TEST_FILES)
         target_link_libraries(${TARGET_NAME} PRIVATE sintra sintra_test_config)
     else()
         target_link_libraries(${TARGET_NAME} PRIVATE sintra_for_tests)
+    endif()
+    if(TEST_NAME STREQUAL "process_instance_cache_test" AND
+       CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$")
+        target_compile_definitions(${TARGET_NAME} PRIVATE SINTRA_TEST_WRAP_GETPID=1)
+        target_link_options(${TARGET_NAME} PRIVATE "LINKER:--wrap=getpid")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_compile_definitions(${TARGET_NAME} PRIVATE SINTRA_TEST_WRAP_MADVISE=1)
+            target_link_options(${TARGET_NAME} PRIVATE "LINKER:--wrap=madvise")
+        endif()
+    endif()
+    if(TEST_NAME STREQUAL "spinlock_guard_test")
+        # A second copy of the header implementation, as in a separate DLL.
+        add_library(spinlock_guard_peer SHARED support/spinlock_guard_peer.cpp)
+        target_link_libraries(spinlock_guard_peer PRIVATE sintra sintra_test_config)
+        set_target_properties(spinlock_guard_peer PROPERTIES
+            CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+        target_link_libraries(${TARGET_NAME} PRIVATE spinlock_guard_peer)
+        # CI tests the build tree after downloading it as an artifact.
+        set_target_properties(${TARGET_NAME} PROPERTIES BUILD_RPATH_USE_ORIGIN YES)
+        if(APPLE)
+            set_target_properties(${TARGET_NAME} PROPERTIES BUILD_RPATH "@loader_path")
+        endif()
     endif()
     if(MINGW AND TEST_NAME STREQUAL "lifecycle_reaper_exit_admission_test")
         target_link_libraries(${TARGET_NAME} PRIVATE dbghelp)

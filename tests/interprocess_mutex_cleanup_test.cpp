@@ -180,6 +180,8 @@ int run_mandatory_error_case()
     ::close(channel[1]);
     require(::fcntl(channel[0], F_SETFL, O_NONBLOCK) == 0, "cannot read diagnostic capture without blocking");
     sintra::detail::interprocess_mutex mutex;
+    // Registration is mandatory only on the PID-checked fallback.
+    sintra::detail::test_hooks::s_fail_instance_page_setup = true;
     sintra::detail::test_hooks::s_process_instance_fork_error = EAGAIN;
     std::atomic<bool> acquired{false};
     uint64_t token = 0;

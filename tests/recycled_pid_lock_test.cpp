@@ -260,7 +260,9 @@ void fork_child_draws_own_instance(bool bypass_atfork = false)
 #endif
     require(child >= 0, "fork failed");
     if (child == 0) {
-        const int instance_status = bypass_atfork
+        const bool inherits_cache = bypass_atfork &&
+            &sintra::detail::cached_process_instance() == &sintra::detail::s_pid_checked_instance;
+        const int instance_status = inherits_cache
             ? (sintra::detail::cached_process_instance().load() == parent_instance &&
                sintra::detail::process_instance_pid(self_instance()) ==
                    static_cast<uint32_t>(::getpid()) ? 0 : 6)

@@ -165,6 +165,24 @@ jobs:
           cmake --build build --config Debug --parallel ${{ env.BUILD_JOBS }}
           cmake --build build --config Release --parallel ${{ env.BUILD_JOBS }}
 
+      - name: Check inherited spinlock guards under PID reuse
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # Create the PID namespace as root, then run as the runner user with
+          # only CAP_CHECKPOINT_RESTORE, which clone3 set_tid needs. On the
+          # fallback, a descendant that receives the holder's PID through raw
+          # clones alone still matches it (docs/deferred_work.md).
+          for config in Debug Release; do
+            for variant in "page fork" "page raw" "fallback fork"; do
+              read -r cache child <<< "$variant"
+              sudo unshare --pid --fork --mount-proc \
+                setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+                --inh-caps=+checkpoint_restore --ambient-caps=+checkpoint_restore \
+                "build/tests/$config/sintra_spinlock_guard_test" --pid-reuse "$cache" "$child"
+            done
+          done
+
       - name: Check installed package
         run: ctest --test-dir build -C Release -L package --output-on-failure --no-tests=error
 

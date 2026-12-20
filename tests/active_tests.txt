@@ -111,6 +111,7 @@ process_reader_constructor_rollback_test                 5
 process_reader_service_dispatch_policy_test              1
 process_reader_stop_ownership_test                       1
 process_identity_test                                   1
+process_instance_cache_test                             1
 qt_keyword_macros_test                                   1
 receive_test                                            20
 receive_owned_test                                       1
@@ -152,6 +153,7 @@ shutdown_options_throwing_hook_test                     10
 shutdown_user_barrier_departure_test                     1
 spawn_detached_test                                     50
 spawn_wait_test                                         10
+spinlock_guard_test                                      1
 spinlock_recovery_test                                   1
 spinlock_real_clock_test                                 1
 spinlocked_caller_site_test                              1

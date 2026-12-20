@@ -223,6 +223,38 @@ nonfatal recovery diagnostics. `spinlocked_caller_site_no_source_location_test`
 checks the intentional no-location fallback. Both targets are header-only so
 feature selections remain consistent throughout each executable.
 
+### Process instance cache
+
+`process_instance_cache_test` races eight first callers in a fresh executable.
+On POSIX it repeats with page setup forced to fail. On Linux a third run wraps
+`madvise` at link time to report success for every advice value, as QEMU user
+mode does, and requires PID checks. Each run checks inherited guards before
+and after the child creates its own instance, through two generations. Linux
+also exercises raw clone and, on recent glibc, `_Fork`. The Linux and FreeBSD
+targets wrap calls to `getpid` at link time. Over 1,000 warm, uncontended
+guard holds the expected count is zero with a kernel-cleared page and 2,000
+with PID checks. This counts calls from the linked code, independently of any
+PID caching inside libc.
+
+### Spinlock guard release
+
+`spinlock_guard_test` acquires a guard in the executable and destroys it
+through a shared library that links its own copy of the header implementation
+with hidden visibility, or through a DLL on Windows. The lock must be released
+in the acquiring process and, on POSIX, must stay held in a fork child.
+
+On Linux, `--pid-reuse page|fallback fork|raw` must run as PID 1 of a private
+PID namespace with permission for `clone3` `set_tid`. A holder exits while its
+child waits, and the test process recovers both locks. The child then gives
+the holder's PID to a descendant, which destroys the inherited guards before
+and after its own first acquisition; both locks must stay held. The Linux
+build job runs the page variants and `fallback fork` in Debug and Release
+through `sudo unshare --pid --fork --mount-proc`, then `setpriv` back to the
+runner user with only `CAP_CHECKPOINT_RESTORE`. `fallback raw` reaches the
+fallback limitation listed in [deferred work](docs/deferred_work.md#identity-and-process-creation-residuals)
+and is not run. Where unprivileged user namespaces are allowed,
+`unshare -Urpf --mount-proc` also works locally.
+
 ### Optional resource measurements
 
 Configure with `SINTRA_BUILD_MANUAL_TESTS=ON`, then build the selected probes:

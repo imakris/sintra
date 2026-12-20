@@ -137,11 +137,40 @@ exited. An owner with the observer's own instance is held by the observer's
 process, through whichever mapping, and keeps excluding. A token collision
 fails safe, as ownership by the observer's process.
 
-The atfork handler clears the cached instance in ordinary fork children. A
-PID mismatch also redraws it for immediate children created through `_Fork`
-or raw process creation that bypasses that handler. This does not detect a
-descendant that never used Sintra and later receives the cached ancestor's
-PID; that inherited-instance ABA remains unresolved.
+Owner decision, 2026-12-21: shared-lock identity stays supported in children
+created by `_Fork` or raw `clone`. The kernel-cleared page design is kept for
+that reason, instead of relying on the pthread_atfork handler alone.
+
+Implementation at the time of that decision (`process_utils.h` and
+`spinlock.h`, not owner requirements):
+
+On Linux and FreeBSD, Sintra tries to keep the process instance in a private
+anonymous page that the kernel clears in each fork child, including across
+successive generations. Linux uses `MADV_WIPEONFORK`, and trusts it only when
+the kernel also rejects an invalid advice value: QEMU user mode reports
+success for advice that it ignores. FreeBSD uses `INHERIT_ZERO`. Concurrent
+first callers agree on one storage location before publishing any token. The
+selected page lasts for the life of the process. A warm acquisition reads the
+instance directly.
+
+When the feature is missing or setup fails, the process keeps checking the
+native PID on acquisition and guard release. This is also the macOS and
+Windows path. On POSIX the fallback registers a child handler, which clears
+the instance, before first publishing one. A PID mismatch forces a new token
+even if process creation bypasses the handler.
+
+A spinlock guard keeps the full instance it acquired with and the storage it
+read that instance from. It unlocks only while that storage still holds the
+instance and, on the fallback, while the native PID also matches. A fork child
+finds the page empty or holding its own instance, whose token differs even
+when the child has reused the holder's PID. On the fallback, the handler
+clears the word, and a child that bypasses the handler has another PID.
+Release never initializes an instance. Because the guard names the storage of
+the copy of Sintra that acquired it, another copy in the same process can
+release it. A page lives until the process exits, but the fallback word is a
+static of its copy: a module that acquired a guard on the fallback must stay
+loaded until that guard is released. See the [remaining limitations](deferred_work.md#identity-and-process-creation-residuals).
+Neither path supports resuming an interrupted lock operation in a fork child.
 
 Owner decision, 2026-10-31: a shared spinlock waiter spins only briefly, then
 sleeps between attempts. Waiters that outnumber the processors must not keep a

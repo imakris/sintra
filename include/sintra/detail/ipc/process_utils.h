@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <new>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -35,6 +36,7 @@
   #include <fcntl.h>
   #include <pthread.h>
   #include <signal.h>
+  #include <sys/mman.h>
   #include <sys/stat.h>
   #include <sys/file.h>
   #include <sys/types.h>
@@ -380,25 +382,22 @@ inline uint32_t draw_process_instance_token() noexcept
     return static_cast<uint32_t>(entropy ^ (entropy >> 32));
 }
 
-// This process's instance, or zero before its first use.
-inline std::atomic<uint64_t>& cached_process_instance() noexcept
-{
-    static std::atomic<uint64_t> s_instance{0};
-    return s_instance;
-}
+using Process_instance_word = std::atomic<uint64_t>;
+inline constinit Process_instance_word s_pid_checked_instance{0};
 
 #ifndef _WIN32
 #if defined(SINTRA_ENABLE_TEST_HOOKS)
 namespace test_hooks {
 inline std::atomic<int> s_process_instance_fork_error{0};
+inline std::atomic<bool> s_fail_instance_page_setup{false};
 }
 #endif
-// A fork child copies its parent's instance, and so would the fork children
-// of a child that never used it; one of those can receive the parent's PID
-// after the parent exits. Every fork child therefore starts without one.
+
+// The fallback must also forget the instance in intermediate children
+// that never use Sintra and whose descendants can reuse the ancestor PID.
 inline void forget_process_instance_in_fork_child() noexcept
 {
-    cached_process_instance().store(0, std::memory_order_relaxed);
+    s_pid_checked_instance.store(0, std::memory_order_relaxed);
 }
 
 inline bool register_process_instance_fork_handler()
@@ -416,31 +415,128 @@ inline bool register_process_instance_fork_handler()
 }
 #endif
 
-inline uint64_t current_process_instance()
+#if (defined(__linux__) && defined(MADV_WIPEONFORK)) || \
+    (defined(__FreeBSD__) && defined(INHERIT_ZERO))
+// The kernel supplies a fresh zero word even when a child bypasses
+// pthread_atfork. Keep the winning mapping until process exit, including
+// during static destruction. No shared lock or ring contains this pointer.
+inline Process_instance_word* try_process_instance_page(size_t size) noexcept
 {
-#ifndef _WIN32
-    // Concurrent first callers wait until the fork handler is registered, so
-    // it precedes the first published instance. A failed registration throws,
-    // publishes nothing, and is attempted again by the next call.
-    [[maybe_unused]] static const bool s_fork_handler_registered =
-        register_process_instance_fork_handler();
+    void* page = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) {
+        return nullptr;
+    }
+#if defined(__linux__)
+    // QEMU user mode reports success for advice it ignores, MADV_WIPEONFORK
+    // included. Trust that advice only where invalid advice fails.
+    bool ready = ::madvise(page, size, -1) != 0 &&
+        ::madvise(page, size, MADV_WIPEONFORK) == 0;
+#else
+    bool ready = ::minherit(page, size, INHERIT_ZERO) == 0;
 #endif
+#if defined(SINTRA_ENABLE_TEST_HOOKS)
+    if (test_hooks::s_fail_instance_page_setup.load()) {
+        ready = false;
+    }
+#endif
+    if (!ready) {
+        ::munmap(page, size);
+        return nullptr;
+    }
+    return ::new (page) Process_instance_word{0};
+}
+
+// Publish one storage choice before any caller draws a token. A child
+// copying the address space during selection never inherits a busy flag.
+inline Process_instance_word& cached_process_instance() noexcept
+{
+    static constinit std::atomic<Process_instance_word*> selected{nullptr};
+    if (auto* word = selected.load(std::memory_order_acquire)) {
+        return *word;
+    }
+    const size_t size = query_system_page_size();
+    auto* page = try_process_instance_page(size);
+    auto* candidate = page ? page : &s_pid_checked_instance;
+    Process_instance_word* previous = nullptr;
+    if (selected.compare_exchange_strong(previous, candidate,
+            std::memory_order_acq_rel, std::memory_order_acquire)) {
+        return *candidate;
+    }
+    if (page) {
+        ::munmap(page, size);
+    }
+    return *previous;
+}
+#else
+inline Process_instance_word& cached_process_instance() noexcept
+{
+    return s_pid_checked_instance;
+}
+#endif
+
+// A process instance and the copy-local storage it was read from, so that
+// any copy of Sintra in the process can check it. The fallback word reaches
+// a child unchanged when process creation bypasses pthread_atfork, so
+// checking it also compares native PIDs. That word is a static of its copy,
+// which must stay loaded while it is referenced. A selected page is never
+// unmapped.
+struct Process_instance_ref
+{
+    const Process_instance_word* word;
+    uint64_t instance;
+    bool pid_checked;
+};
+
+inline Process_instance_ref current_process_instance_ref()
+{
     auto& cached = cached_process_instance();
+    const bool pid_checked = &cached == &s_pid_checked_instance;
+    if (!pid_checked) {
+        const auto instance = cached.load(std::memory_order_acquire);
+        if (instance != 0) {
+            return {&cached, instance, false};
+        }
+    }
+#ifndef _WIN32
+    else {
+        // Register before publishing the first fallback instance. Concurrent
+        // callers wait here and failed registration is retried on the next call.
+        [[maybe_unused]] static const bool s_fork_handler_registered =
+            register_process_instance_fork_handler();
+    }
+#endif
     const uint32_t pid = get_current_pid();
     uint64_t instance = cached.load(std::memory_order_acquire);
     // _Fork and raw process creation can bypass pthread_atfork. A different
     // PID requires a fresh instance, even when the inherited cache is nonzero.
-    // This cannot detect an unused descendant receiving the cached ancestor PID.
+    // This cannot detect a descendant that receives the cached PID through
+    // children that all bypassed the handler without drawing their own.
     while (instance == 0 || process_instance_pid(instance) != pid) {
         const uint64_t drawn =
             (static_cast<uint64_t>(pid) << 32) | draw_process_instance_token();
         if (cached.compare_exchange_strong(
                 instance, drawn, std::memory_order_acq_rel, std::memory_order_acquire))
         {
-            return drawn;
+            return {&cached, drawn, pid_checked};
         }
     }
-    return instance;
+    return {&cached, instance, pid_checked};
+}
+
+inline uint64_t current_process_instance()
+{
+    return current_process_instance_ref().instance;
+}
+
+// Whether `ref` is this process's instance. A fork child finds the word
+// cleared or holding its own instance, whose token differs even when the
+// child reuses the PID. Never draws an instance, registers a handler or
+// throws, so guard release can use it.
+inline bool is_current_process_instance(const Process_instance_ref& ref) noexcept
+{
+    return ref.word->load(std::memory_order_relaxed) == ref.instance &&
+        (!ref.pid_checked || get_current_pid() == process_instance_pid(ref.instance));
 }
 
 // Whether the process instance that recorded a shared lock's owner has

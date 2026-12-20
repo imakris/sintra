@@ -62,11 +62,27 @@ requirements, unresolved design work, and acceptance boundaries.
   rule can mistake a live hold for a dead incarnation. A process-wide identity
   solution and the supported multiple-copy boundary remain unresolved; this
   inventory does not claim a runtime reproduction of that arrangement.
-- Ordinary fork resets the instance cache; immediate children bypassing
-  atfork redraw when the cached PID differs from their actual PID. This does
-  not cover a descendant that never used Sintra and later receives its cached
-  ancestor's PID. Shared-address-space clone and reusing an inherited active
-  Sintra runtime are not made supported by that redraw.
+  Spinlock guard release does not depend on it: a guard checks the storage
+  of the copy that acquired it.
+- On the PID-checked fallback, the child handler clears the instance in
+  ordinary fork children, and a child that bypasses the handler redraws when
+  the cached PID differs from its own. A descendant that receives an
+  ancestor's PID through process creations that all bypassed the handler,
+  with no child in between drawing an instance, inherits the ancestor's
+  instance unchanged. It adopts that instance and can release a spinlock
+  guard inherited from the ancestor, even after another process has
+  recovered the lock. The kernel clears the Linux and FreeBSD page in every
+  generation, so that path has no such gap. Shared-address-space clone and
+  reuse of an inherited active Sintra runtime remain unsupported.
+- A descendant that reuses a guard holder's PID matches the inherited guard
+  if it draws the holder's random 32-bit token again (probability 2^-32 for
+  one independent draw).
+- glibc 2.3.4 through 2.24 cached `getpid()`, so a child created by a raw
+  `clone` or `clone3` system call sees its parent's PID there. On the Linux
+  page, such a child draws its instance under its parent's PID with a new
+  token, and its first acquisition can take over the parent's live hold as
+  an exited same-PID owner. Current glibc makes the system call and is not
+  affected.
 - Raw fork bypassing atfork can retain a directory lease and delay stale
   cleanup until the inherited descriptor closes or the child execs/exits.
   This is conservative retention, separate from lock recovery identity.

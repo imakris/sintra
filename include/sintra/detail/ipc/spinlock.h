@@ -324,11 +324,11 @@ struct alignas(16) spinlock
         locker(spinlock& sl,
             const detail::spinlock_source_location& where = detail::spinlock_source_location::current())
         :
-            m_sl(sl), m_pid(detail::process_instance_pid(sl.acquire(site_of(where))))
+            m_sl(sl), m_owner(sl.acquire(site_of(where)))
         {}
         ~locker() noexcept
         {
-            if (m_pid == uint32_t(get_current_pid())) {
+            if (detail::is_current_process_instance(m_owner)) {
                 m_sl.unlock();
             }
         }
@@ -337,7 +337,7 @@ struct alignas(16) spinlock
         locker(locker&&) = delete;
         locker& operator=(locker&&) = delete;
         spinlock& m_sl;
-        uint32_t m_pid;
+        detail::Process_instance_ref m_owner;
 
     private:
         static detail::spinlock_site site_of(const detail::spinlock_source_location& where)
@@ -358,11 +358,12 @@ struct alignas(16) spinlock
 private:
     // Spins briefly, then sleeps between attempts. The live-stall witness
     // counts the waiter's effort: thread CPU plus each sleep, capped. Returns
-    // the instance that now owns the lock, so a locker need not look up its
-    // PID again: getpid() is a system call.
-    uint64_t acquire(const detail::spinlock_site& site)
+    // the instance that now owns the lock, with the storage it was read from,
+    // for a locker to check on release.
+    detail::Process_instance_ref acquire(const detail::spinlock_site& site)
     {
-        const uint64_t self = detail::current_process_instance();
+        const auto owner = detail::current_process_instance_ref();
+        const uint64_t self = owner.instance;
         const auto wait_start = std::chrono::steady_clock::now();
         auto next_poll = wait_start;
         witness_t witness{};
@@ -382,7 +383,7 @@ private:
                     SINTRA_SPINLOCK_HOOK(before_odd_mark);
                     m_words.generation.fetch_add(1, std::memory_order_acq_rel);
                     SINTRA_SPINLOCK_HOOK(after_odd_mark);
-                    return self;
+                    return owner;
                 }
             }
 
@@ -408,7 +409,7 @@ private:
             SINTRA_SPINLOCK_HOOK(poll);
 
             if (try_take_over_exited_owner(self, site)) {
-                return self;
+                return owner;
             }
             if (!witness.active) {
                 start_witness(witness, backoff_ns);
